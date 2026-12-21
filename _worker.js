@@ -935,7 +935,7 @@ const PROTOCOL_H2 = "MASQUE_H2";
 /** MASQUE over HTTP/3 协议标签。 */
 const PROTOCOL_H3 = "MASQUE_H3";
 /** 协议固定顺序：决定节点块顺序与节点名顺序。 */
-const PROTOCOL_ORDER = [PROTOCOL_AWG, PROTOCOL_H2, PROTOCOL_H3];
+const PROTOCOL_ORDER = [PROTOCOL_AWG]; // Ming 定制：只保留 WG，不要 MASQUE
 /** 端口合法区间（含两端）。 */
 const PORT_MIN = 1;
 const PORT_MAX = 65535;
@@ -1163,12 +1163,7 @@ proxy-groups:
     interval: 150
     tolerance: 50
     proxies: [__NODE_NAMES__]
-  # 住宅落地出口：默认首项「🚀 节点选择」= 不追加落地（沿用 🚀 节点选择 的结果，保持原行为）；
-  # 选中任一落地节点即链式：🚀 节点选择（WARP 载体，见节点块的 dialer-proxy）→ VPN Gate OpenVPN 出口
-  # 注意：mihomo 的 openvpn 出站只支持 TCP，VPN Gate 侧也只发 IPv4（节点块里 udp: true 仅为内核 outbound 宣告）
-  - name: "🏠 落地选择"
-    type: select
-    proxies: __LANDING_PROXIES__
+  # Ming 定制：不要住宅落地，落地选择分组已删除，规则直达「🚀 节点选择」
 
 # ---------------------------------------------------------------------------
 # 8. rule-providers（规则集在线拉取 + 本地缓存，无需内置大文件）
@@ -1250,11 +1245,11 @@ rules:
   # 国内 IP 直连（no-resolve：不触发额外 DNS 解析）
   - RULE-SET,cn-ip,DIRECT,no-resolve
   # 境外域名走代理（先经「🏠 落地选择」：默认首项 🚀 节点选择 = 不套落地）
-  - RULE-SET,proxy-domain,🏠 落地选择
+  - RULE-SET,proxy-domain,🚀 节点选择
   # geodata 兜底：国内 IP 仍直连
   - GEOIP,CN,DIRECT
   # 其余全部走代理（经「🏠 落地选择」出网）
-  - MATCH,🏠 落地选择
+  - MATCH,🚀 节点选择
 
 `;
 
@@ -2004,7 +1999,7 @@ function awgObfsFields(dev, endpoint) {
 function awgObfsOption(dev, endpoint) {
     const f = awgObfsFields(dev, endpoint);
     return `{jc: ${f.jc}, jmin: ${f.jmin}, jmax: ${f.jmax}, s1: ${f.s1}, s2: ${f.s2}, `
-        + `h1: ${f.h1}, h2: ${f.h2}, h3: ${f.h3}, h4: ${f.h4}, i1: "${f.i1}"}`;
+        + `h1: "${f.h1}", h2: "${f.h2}", h3: "${f.h3}", h4: "${f.h4}", i1: "${f.i1}"}`;
 }
 
 /**
@@ -2028,12 +2023,11 @@ function GetAmneziaWG(dev, endpoint, name = PROTOCOL_AWG) {
     type: wireguard
     private-key: "${dev.privateKey}"${v6}
     ip: 172.16.0.2
-    peers:
-      - server: ${yamlEndpointHost(target.ip)}
-        port: ${target.port}
-        public-key: "${dev.serverPublicKey || WG_SERVER_PUBLIC_KEY}"
-        allowed-ips: ${allowed}
-        persistent-keepalive: 25
+    server: ${yamlEndpointHost(target.ip)}
+    port: ${target.port}
+    public-key: "${dev.serverPublicKey || WG_SERVER_PUBLIC_KEY}"
+    allowed-ips: ${allowed}
+    persistent-keepalive: 25
     amnezia-wg-option: ${awgObfsOption(dev, target)}
     mtu: ${CFG.mtu}
     udp: true
@@ -3553,7 +3547,7 @@ async function handleSub(env, url, ua, includeIpv6 = false) {
 
     const wg = await kvJson(env, KV_WG);
     const masque = await kvJson(env, KV_MASQUE);
-    if (!wg || !masque) return subNotFound();
+    if (!wg) return subNotFound(); // Ming 定制：只保留 WG，不要求 MASQUE 凭证
 
     // UA 分流：小火箭返回 wg:// / masque:// 链接的 Base64 列表；其余一律 mihomo YAML
     const shadowrocket = isShadowrocketUa(ua);
@@ -3568,11 +3562,8 @@ async function handleSub(env, url, ua, includeIpv6 = false) {
             // YAML 订阅：并行取 VPN Gate 落地节点池与在线端点配置。
             // 两者都永不抛错：loadVPNGatePool 失败 / 空结果时落地节点数组为空（「🏠 落地选择」只剩
             // ["🚀 节点选择"]）；resolveEndpoints 失败时回退内置 CFG.endpoints。订阅照常 200。
-            const [vpnGateNodes, endpoints] = await Promise.all([
-                loadVPNGatePool(env),
-                resolveEndpoints(env, ua),
-            ]);
-            body = 生成完整配置(wg, masque, vpnGateNodes, endpoints, includeIpv6);
+            const endpoints = await resolveEndpoints(env, ua);
+            body = 生成完整配置(wg, masque, [], endpoints, includeIpv6); // Ming 定制：不要住宅落地节点
         }
     } catch {
         // 凭证损坏同样不给提示，避免暴露内部状态
